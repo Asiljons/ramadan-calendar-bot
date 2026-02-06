@@ -585,7 +585,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Non-AI free text: existing intent parsing
     intent, date_str = parse_ramadan_intent(update.message.text)
-    if intent == INTENT_OTHER or not date_str:
+    if not date_str:
         return
     data = get_day_times(user.city_slug, date_str)
     if not data:

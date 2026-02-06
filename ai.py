@@ -32,7 +32,7 @@ def extract_city_from_text(user_text: str) -> Optional[str]:
         import openai
         client = openai.OpenAI(api_key=OPENAI_API_KEY)
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model="gpt-4.1-mini",
             messages=[
                 {
                     "role": "system",
@@ -91,7 +91,7 @@ def parse_ramadan_intent(user_text: str) -> tuple[str, Optional[str]]:
         tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
         client = openai.OpenAI(api_key=OPENAI_API_KEY)
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model="gpt-4.1-mini",
             messages=[
                 {
                     "role": "system",
@@ -153,7 +153,7 @@ def parse_ramadan_ai_mode(user_text: str) -> tuple[Optional[dict[str, Any]], Opt
         import openai
         client = openai.OpenAI(api_key=OPENAI_API_KEY)
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model="gpt-4.1-mini",
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user_text.strip()},
