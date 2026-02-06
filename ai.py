@@ -232,3 +232,36 @@ def get_ramadan_advice(topic_key: str) -> str:
     except Exception as e:
         logger.exception("OpenAI Ramadan advice failed: %s", e)
         return "⚠️ Maslahat yuklanmadi. Keyinroq urinib ko'ring."
+
+
+FREE_CHAT_SYSTEM_PROMPT = (
+    "You are a safe, polite assistant. Answer in Uzbek (Latin script) only. "
+    "Be brief, clear, and helpful. Do not diagnose or give medical advice. "
+    "Refuse to answer: politics, pornography, extremism, hate speech, violence. "
+    "If the question is inappropriate, reply briefly in Uzbek that you cannot answer that."
+)
+
+
+def free_chatgpt_response(user_text: str) -> str:
+    """
+    Free ChatGPT mode: general Q&A in Uzbek. Safe, polite, no DB/user changes.
+    Refuses politics, porn, extremism, hate, violence.
+    """
+    if not OPENAI_API_KEY or not user_text or not user_text.strip():
+        return "⚠️ Savol yuboring yoki keyinroq urinib ko'ring."
+    try:
+        import openai
+        client = openai.OpenAI(api_key=OPENAI_API_KEY)
+        response = client.chat.completions.create(
+            model="gpt-4.1-mini",
+            messages=[
+                {"role": "system", "content": FREE_CHAT_SYSTEM_PROMPT},
+                {"role": "user", "content": user_text.strip()},
+            ],
+            max_tokens=500,
+        )
+        text = (response.choices[0].message.content or "").strip()
+        return text if text else "⚠️ Javob olinmadi. Keyinroq urinib ko'ring."
+    except Exception as e:
+        logger.exception("OpenAI free chat failed: %s", e)
+        return "⚠️ Javob yuklanmadi. Keyinroq urinib ko'ring."
