@@ -185,3 +185,50 @@ def parse_ramadan_ai_mode(user_text: str) -> tuple[Optional[dict[str, Any]], Opt
     except Exception as e:
         logger.exception("OpenAI AI mode failed: %s", e)
         return None, AI_MODE_REFUSAL
+
+
+# Predefined prompts for strict AI advice (button-only; no free-text). Uzbek latin.
+AI_ADVICE_TOPIC_PROMPTS = {
+    "eat": "Ramazonda saharlik va iftorlikda nima yeyish ma'qul? Qisqa, oddiy maslahat bering.",
+    "avoid": "Ro'za davrida qanday ovqatlardan va ichimliklardan saqlanish kerak? Qisqa ro'yxat.",
+    "water": "Ramazonda suv rejimi qanday bo'lishi kerak? Saharlik va iftor orasida suv ichish bo'yicha maslahat.",
+    "routine": "Ramazon oyida kun tartibi qanday bo'lishi kerak? Uyqu, ovqat vaqtlari bo'yicha qisqa maslahat.",
+    "health": "Ro'za davrida umumiy sog'liqni saqlash bo'yicha asosiy maslahatlar nima? Qisqa va oddiy.",
+}
+
+AI_ADVICE_SYSTEM_PROMPT = (
+    "Siz faqat Ramazon (ro'za) davridagi ovqatlanish va sog'liq bo'yicha maslahat berasiz. "
+    "Javoblaringiz O'zbekcha (lotin) bo'lsin. "
+    "Faqat ovqatlanish, suv rejimi, kun tartibi va umumiy sog'liq maslahatlari — boshqa mavzularga javob bermang. "
+    "Tibbiy tashxis qilmaymiz; faqat umumiy, xavfsiz maslahat. "
+    "Javob qisqa (2-4 band), neytral va yumshoq tonda bo'lsin. "
+    "Oxirida qisqa ogohlik: 'Bu umumiy maslahat; sog'liqingiz bo'yicha shaxsiy maslahat uchun vrachga murojaat qiling.'"
+)
+
+
+def get_ramadan_advice(topic_key: str) -> str:
+    """
+    Return Ramadan health/nutrition advice for a fixed topic (button-only; no user free-text).
+    Uses predefined prompts only. No DB writes. Reuses OpenAI client.
+    """
+    if not OPENAI_API_KEY:
+        return "⚠️ AI maslahat hozircha mavjud emas."
+    user_prompt = AI_ADVICE_TOPIC_PROMPTS.get(topic_key)
+    if not user_prompt:
+        return "⚠️ Ushbu mavzu topilmadi."
+    try:
+        import openai
+        client = openai.OpenAI(api_key=OPENAI_API_KEY)
+        response = client.chat.completions.create(
+            model="gpt-4.1-mini",
+            messages=[
+                {"role": "system", "content": AI_ADVICE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            max_tokens=400,
+        )
+        text = (response.choices[0].message.content or "").strip()
+        return text if text else "⚠️ Javob olinmadi. Keyinroq urinib ko'ring."
+    except Exception as e:
+        logger.exception("OpenAI Ramadan advice failed: %s", e)
+        return "⚠️ Maslahat yuklanmadi. Keyinroq urinib ko'ring."

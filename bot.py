@@ -49,7 +49,7 @@ from storage import (
     set_setting,
 )
 from scraper import fetch_ramadan_calendar, get_today_times, get_day_times, get_times_by_ramadan_day
-from ai import extract_city_from_text, parse_ramadan_intent, parse_ramadan_ai_mode, AI_MODE_REFUSAL
+from ai import extract_city_from_text, parse_ramadan_intent, get_ramadan_advice
 from ai import (
     INTENT_TODAY_IFTOR,
     INTENT_TODAY_SAHARLIK,
@@ -57,11 +57,7 @@ from ai import (
     INTENT_TOMORROW_SAHARLIK,
 )
 from scheduler import SAHARLIK_DUO, IFTORLIK_DUO
-from keyboards import main_inline_keyboard, day_picker_keyboard, ai_exit_keyboard
-
-# In-memory: AI questions per user per day (max 5). Key: user_id, value: {"date": "YYYY-MM-DD", "count": n}
-_ai_questions_today: dict[int, dict] = {}
-AI_DAILY_LIMIT = 5
+from keyboards import main_inline_keyboard, day_picker_keyboard, ai_exit_keyboard, ai_topics_keyboard
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -453,28 +449,35 @@ async def handle_inline_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
 
     if query.data == "ai_mode":
-        context.user_data["ai_mode"] = True
         await context.bot.send_message(
             chat_id,
-            "🤖 **AI rejimi yoqildi.**\n\n"
-            "Siz faqat Ramazon taqvimi bo'yicha savollar berishingiz mumkin.\n"
-            "Masalan:\n"
-            "• Bugun iftor qachon?\n"
-            "• Ertaga saharlik nechida?\n"
-            "• 15-kun uchun vaqtlar\n\n"
-            "❗ Boshqa mavzudagi savollarga javob berilmaydi.",
+            "🤖 **Ramazon bo'yicha maslahat**\n\n"
+            "Quyidagi mavzulardan birini tanlang:",
             parse_mode="Markdown",
-            reply_markup=ai_exit_keyboard(),
+            reply_markup=ai_topics_keyboard(),
         )
         return
 
-    if query.data == "ai_exit":
+    if query.data == "ai_back" or query.data == "ai_exit":
         context.user_data.pop("ai_mode", None)
         await context.bot.send_message(
             chat_id,
             "✅ AI rejimi o'chirildi.\n"
             "Quyidagi tugmalar orqali davom etishingiz mumkin 👇",
             reply_markup=main_inline_keyboard(include_ai=include_ai),
+        )
+        return
+
+    if query.data.startswith("ai_topic_"):
+        topic_key = query.data.replace("ai_topic_", "")
+        if topic_key not in ("eat", "avoid", "water", "routine", "health"):
+            return
+        await context.bot.send_message(chat_id, "⏳ Maslahat tayyorlanmoqda...")
+        advice = get_ramadan_advice(topic_key)
+        await context.bot.send_message(
+            chat_id,
+            f"🤖 Maslahat\n\n{advice}",
+            reply_markup=ai_topics_keyboard(),
         )
         return
 
@@ -527,63 +530,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
         return
 
-    # AI mode: strict Ramadan-only, JSON response, scraper-based answer, 5/day limit
-    if context.user_data.get("ai_mode") and config.OPENAI_API_KEY:
-        user_id = update.effective_user.id
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        rec = _ai_questions_today.get(user_id)
-        if rec and rec.get("date") != today_str:
-            rec = None
-        if not rec:
-            rec = {"date": today_str, "count": 0}
-            _ai_questions_today[user_id] = rec
-        if rec["count"] >= AI_DAILY_LIMIT:
-            await update.message.reply_text(
-                "⛔ Bugun uchun AI savollar limiti tugadi.\n"
-                "Iltimos, inline tugmalardan foydalaning.",
-                reply_markup=main_inline_keyboard(include_ai=True),
-            )
-            return
-        result, refusal = parse_ramadan_ai_mode(update.message.text)
-        rec["count"] += 1
-        if refusal:
-            await update.message.reply_text(refusal, reply_markup=ai_exit_keyboard())
-            return
-        if not result:
-            await update.message.reply_text(AI_MODE_REFUSAL, reply_markup=ai_exit_keyboard())
-            return
-        intent = result.get("intent")
-        day = result.get("day")
-        # Use user's stored city only; do NOT update from AI result
-        city_slug = user.city_slug
-        if intent == "today":
-            data = get_today_times(city_slug)
-            if data:
-                calendar = fetch_ramadan_calendar(city_slug)
-                today = datetime.now().strftime("%Y-%m-%d")
-                row = next((r for r in calendar if r["date"] == today), None)
-                if row:
-                    data["day"] = row["day"]
-            else:
-                data = None
-        elif intent == "tomorrow":
-            tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-            data = get_day_times(city_slug, tomorrow)
-        elif intent == "day" and day is not None:
-            data = get_times_by_ramadan_day(city_slug, day)
-        else:
-            data = None
-        if not data:
-            await update.message.reply_text("⚠️ Ushbu so'rov uchun ma'lumot topilmadi.", reply_markup=ai_exit_keyboard())
-            return
-        await update.message.reply_text(
-            _format_single_day_message(data),
-            parse_mode="Markdown",
-            reply_markup=main_inline_keyboard(include_ai=True),
-        )
-        return
-
-    # Non-AI free text: existing intent parsing
+    # Free text: Ramadan times intent only (e.g. "Bugun iftor qachon?"). No free-text AI.
     intent, date_str = parse_ramadan_intent(update.message.text)
     if not date_str:
         return
@@ -870,7 +817,7 @@ def build_application() -> Application:
     app.add_handler(
         CallbackQueryHandler(
             handle_inline_callback,
-            pattern=r"^day_today$|^day_tomorrow$|^pick_day$|^change_city$|^ai_mode$|^ai_exit$|^day_\d+$|^day_page_\d+$",
+            pattern=r"^day_today$|^day_tomorrow$|^pick_day$|^change_city$|^ai_mode$|^ai_exit$|^ai_back$|^ai_topic_(eat|avoid|water|routine|health)$|^day_\d+$|^day_page_\d+$",
         )
     )
     app.add_handler(CommandHandler("city", cmd_city))

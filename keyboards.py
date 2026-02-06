@@ -52,3 +52,15 @@ def ai_exit_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("❌ AI rejimidan chiqish", callback_data="ai_exit")],
     ])
+
+
+def ai_topics_keyboard() -> InlineKeyboardMarkup:
+    """Fixed-topic AI advice: 5 options + Back. No free-text; each button uses a predefined prompt."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🍽️ Ramazonda nima yeyish kerak?", callback_data="ai_topic_eat")],
+        [InlineKeyboardButton("🚫 Qanday ovqatlardan saqlanish kerak?", callback_data="ai_topic_avoid")],
+        [InlineKeyboardButton("💧 Suv rejimi maslahati", callback_data="ai_topic_water")],
+        [InlineKeyboardButton("📋 Kun tartibi maslahatlari", callback_data="ai_topic_routine")],
+        [InlineKeyboardButton("❤️ Umumiy sog'liq maslahati", callback_data="ai_topic_health")],
+        [InlineKeyboardButton("⬅️ Ortga", callback_data="ai_back")],
+    ])
