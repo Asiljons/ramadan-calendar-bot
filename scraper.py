@@ -115,3 +115,19 @@ def get_day_times(city_slug: str, date_str: str) -> Optional[dict]:
         if row["date"] == date_str:
             return {"saharlik": row["saharlik"], "iftorlik": row["iftorlik"], "day": row["day"]}
     return None
+
+
+def get_times_by_ramadan_day(city_slug: str, day_num: int) -> Optional[dict]:
+    """Get Saharlik and Iftorlik for a Ramadan day number (1–30)."""
+    if not 1 <= day_num <= 30:
+        return None
+    calendar = fetch_ramadan_calendar(city_slug)
+    for row in calendar:
+        if row["day"] == day_num:
+            return {
+                "saharlik": row["saharlik"],
+                "iftorlik": row["iftorlik"],
+                "day": row["day"],
+                "date": row["date"],
+            }
+    return None

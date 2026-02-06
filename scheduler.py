@@ -11,6 +11,8 @@ from apscheduler.triggers.cron import CronTrigger
 
 from scraper import fetch_ramadan_calendar, get_today_times
 from storage import get_users_with_delivery_time, get_all_users, reminders_enabled
+from keyboards import main_inline_keyboard
+import config
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +55,12 @@ def _format_reminder(which: str, time_str: str) -> str:
         )
 
 
-async def _send_message(bot, chat_id: int, text: str, parse_mode: str = "Markdown"):
+async def _send_message(bot, chat_id: int, text: str, parse_mode: str = "Markdown", reply_markup=None):
     try:
-        await bot.send_message(chat_id=chat_id, text=text, parse_mode=parse_mode)
+        kwargs = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode}
+        if reply_markup is not None:
+            kwargs["reply_markup"] = reply_markup
+        await bot.send_message(**kwargs)
     except Exception as e:
         logger.warning("Failed to send to %s: %s", chat_id, e)
 
@@ -73,7 +78,10 @@ def add_scheduler_jobs(scheduler: AsyncIOScheduler, get_bot):
             text = _format_daily_calendar(city_slug)
             bot = get_bot()
             if bot:
-                await _send_message(bot, user_id, text)
+                await _send_message(
+                    bot, user_id, text,
+                    reply_markup=main_inline_keyboard(include_ai=bool(config.OPENAI_API_KEY)),
+                )
 
     async def reminders():
         if not reminders_enabled():

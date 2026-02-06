@@ -48,8 +48,8 @@ from storage import (
     get_setting,
     set_setting,
 )
-from scraper import fetch_ramadan_calendar, get_today_times, get_day_times
-from ai import extract_city_from_text, parse_ramadan_intent
+from scraper import fetch_ramadan_calendar, get_today_times, get_day_times, get_times_by_ramadan_day
+from ai import extract_city_from_text, parse_ramadan_intent, parse_ramadan_ai_mode, AI_MODE_REFUSAL
 from ai import (
     INTENT_TODAY_IFTOR,
     INTENT_TODAY_SAHARLIK,
@@ -57,6 +57,11 @@ from ai import (
     INTENT_TOMORROW_SAHARLIK,
 )
 from scheduler import SAHARLIK_DUO, IFTORLIK_DUO
+from keyboards import main_inline_keyboard, day_picker_keyboard, ai_exit_keyboard
+
+# In-memory: AI questions per user per day (max 5). Key: user_id, value: {"date": "YYYY-MM-DD", "count": n}
+_ai_questions_today: dict[int, dict] = {}
+AI_DAILY_LIMIT = 5
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -68,6 +73,22 @@ logger = logging.getLogger(__name__)
 
 # Conversation states
 PHONE, CITY, DELIVERY_TIME = range(3)
+
+# In-memory: AI questions per user per day (max 5). Key: user_id, value: {"date": "YYYY-MM-DD", "count": n}
+_ai_questions_today: dict[int, dict] = {}
+AI_DAILY_LIMIT = 5
+
+
+def _format_single_day_message(data: dict) -> str:
+    """Format Saharlik + Iftorlik with duos for one day."""
+    day = data.get("day", "")
+    return (
+        f"📅 Ramazon kun {day}\n"
+        f"🌙 Saharlik: **{data['saharlik']}**\n\n"
+        f"📿 _{SAHARLIK_DUO}_\n\n"
+        f"🌅 Iftorlik: **{data['iftorlik']}**\n\n"
+        f"📿 _{IFTORLIK_DUO}_"
+    )
 
 
 def is_admin(user_id: int) -> bool:
@@ -255,7 +276,11 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     context.user_data["city_slug"] = slug
     await update.message.reply_text(f"✅ Shahar: **{city_display}**", parse_mode="Markdown")
     text = _format_calendar_message(slug)
-    await update.message.reply_text(text, parse_mode="Markdown")
+    await update.message.reply_text(
+        text,
+        parse_mode="Markdown",
+        reply_markup=main_inline_keyboard(include_ai=bool(config.OPENAI_API_KEY)),
+    )
     return await ask_delivery_time(update, context)
 
 
@@ -290,7 +315,11 @@ async def handle_city_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     context.user_data["city_slug"] = slug
     await update.message.reply_text(f"✅ Shahar: **{city_display}**", parse_mode="Markdown")
     msg = _format_calendar_message(slug)
-    await update.message.reply_text(msg, parse_mode="Markdown")
+    await update.message.reply_text(
+        msg,
+        parse_mode="Markdown",
+        reply_markup=main_inline_keyboard(include_ai=bool(config.OPENAI_API_KEY)),
+    )
     return await ask_delivery_time(update, context)
 
 
@@ -315,6 +344,7 @@ async def city_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         query.message.chat_id,
         _format_calendar_message(slug),
         parse_mode="Markdown",
+        reply_markup=main_inline_keyboard(include_ai=bool(config.OPENAI_API_KEY)),
     )
     return await ask_delivery_time_by_query(context, query.message.chat_id)
 
@@ -355,6 +385,133 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return ConversationHandler.END
 
 
+# ----- Inline button callbacks (day_today, day_tomorrow, pick_day, change_city, ai_mode, ai_exit, day_N, day_page_N) -----
+async def handle_inline_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    if not query.data or not query.from_user:
+        return
+    user = get_user(query.from_user.id)
+    city_slug = user.city_slug if user else None
+    chat_id = query.message.chat_id if query.message else None
+    if not chat_id:
+        return
+
+    include_ai = bool(config.OPENAI_API_KEY)
+
+    if query.data == "day_today":
+        if not city_slug:
+            await context.bot.send_message(chat_id, "📍 Avval shahringizni tanlang: /start yoki /city")
+            return
+        data = get_today_times(city_slug)
+        if not data:
+            await context.bot.send_message(chat_id, "⚠️ Bugun uchun ma'lumot topilmadi.")
+            return
+        calendar = fetch_ramadan_calendar(city_slug)
+        today = datetime.now().strftime("%Y-%m-%d")
+        row = next((r for r in calendar if r["date"] == today), None)
+        if row:
+            data["day"] = row["day"]
+        await context.bot.send_message(
+            chat_id,
+            _format_single_day_message(data),
+            parse_mode="Markdown",
+            reply_markup=main_inline_keyboard(include_ai=include_ai),
+        )
+        return
+
+    if query.data == "day_tomorrow":
+        if not city_slug:
+            await context.bot.send_message(chat_id, "📍 Avval shahringizni tanlang: /start yoki /city")
+            return
+        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        data = get_day_times(city_slug, tomorrow)
+        if not data:
+            await context.bot.send_message(chat_id, "⚠️ Ertaga uchun ma'lumot topilmadi.")
+            return
+        await context.bot.send_message(
+            chat_id,
+            _format_single_day_message(data),
+            parse_mode="Markdown",
+            reply_markup=main_inline_keyboard(include_ai=include_ai),
+        )
+        return
+
+    if query.data == "pick_day":
+        if not city_slug:
+            await context.bot.send_message(chat_id, "📍 Avval shahringizni tanlang: /start yoki /city")
+            return
+        try:
+            await query.edit_message_text("📆 Ramazon kunini tanlang:", reply_markup=day_picker_keyboard(0))
+        except Exception:
+            await context.bot.send_message(chat_id, "📆 Ramazon kunini tanlang:", reply_markup=day_picker_keyboard(0))
+        return
+
+    if query.data == "change_city":
+        context.user_data["awaiting_city"] = True
+        await context.bot.send_message(chat_id, "📍 Shahar nomini yozing yoki joylashuv yuboring.")
+        return
+
+    if query.data == "ai_mode":
+        context.user_data["ai_mode"] = True
+        await context.bot.send_message(
+            chat_id,
+            "🤖 **AI rejimi yoqildi.**\n\n"
+            "Siz faqat Ramazon taqvimi bo'yicha savollar berishingiz mumkin.\n"
+            "Masalan:\n"
+            "• Bugun iftor qachon?\n"
+            "• Ertaga saharlik nechida?\n"
+            "• 15-kun uchun vaqtlar\n\n"
+            "❗ Boshqa mavzudagi savollarga javob berilmaydi.",
+            parse_mode="Markdown",
+            reply_markup=ai_exit_keyboard(),
+        )
+        return
+
+    if query.data == "ai_exit":
+        context.user_data.pop("ai_mode", None)
+        await context.bot.send_message(
+            chat_id,
+            "✅ AI rejimi o'chirildi.\n"
+            "Quyidagi tugmalar orqali davom etishingiz mumkin 👇",
+            reply_markup=main_inline_keyboard(include_ai=include_ai),
+        )
+        return
+
+    if query.data.startswith("day_page_"):
+        try:
+            page = int(query.data.replace("day_page_", ""))
+        except ValueError:
+            return
+        try:
+            await query.edit_message_text("📆 Ramazon kunini tanlang:", reply_markup=day_picker_keyboard(page))
+        except Exception:
+            await context.bot.send_message(chat_id, "📆 Ramazon kunini tanlang:", reply_markup=day_picker_keyboard(page))
+        return
+
+    if query.data.startswith("day_"):
+        day_part = query.data[4:]  # after "day_"
+        if not day_part.isdigit():
+            return
+        day_num = int(day_part)
+        if not 1 <= day_num <= 30:
+            return
+        if not city_slug:
+            await context.bot.send_message(chat_id, "📍 Avval shahringizni tanlang: /start yoki /city")
+            return
+        data = get_times_by_ramadan_day(city_slug, day_num)
+        if not data:
+            await context.bot.send_message(chat_id, "⚠️ Ushbu kun uchun ma'lumot topilmadi.")
+            return
+        await context.bot.send_message(
+            chat_id,
+            _format_single_day_message(data),
+            parse_mode="Markdown",
+            reply_markup=main_inline_keyboard(include_ai=include_ai),
+        )
+        return
+
+
 # ----- Free-text AI (e.g. "Bugun iftor qachon?") -----
 async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.text:
@@ -369,22 +526,83 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "📍 Avval shahringizni tanlang: /start yoki /city",
         )
         return
+
+    # AI mode: strict Ramadan-only, JSON response, scraper-based answer, 5/day limit
+    if context.user_data.get("ai_mode") and config.OPENAI_API_KEY:
+        user_id = update.effective_user.id
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        rec = _ai_questions_today.get(user_id)
+        if rec and rec.get("date") != today_str:
+            rec = None
+        if not rec:
+            rec = {"date": today_str, "count": 0}
+            _ai_questions_today[user_id] = rec
+        if rec["count"] >= AI_DAILY_LIMIT:
+            await update.message.reply_text(
+                "⛔ Bugun uchun AI savollar limiti tugadi.\n"
+                "Iltimos, inline tugmalardan foydalaning.",
+                reply_markup=main_inline_keyboard(include_ai=True),
+            )
+            return
+        result, refusal = parse_ramadan_ai_mode(update.message.text)
+        rec["count"] += 1
+        if refusal:
+            await update.message.reply_text(refusal, reply_markup=ai_exit_keyboard())
+            return
+        if not result:
+            await update.message.reply_text(AI_MODE_REFUSAL, reply_markup=ai_exit_keyboard())
+            return
+        intent = result.get("intent")
+        day = result.get("day")
+        # Use user's stored city only; do NOT update from AI result
+        city_slug = user.city_slug
+        if intent == "today":
+            data = get_today_times(city_slug)
+            if data:
+                calendar = fetch_ramadan_calendar(city_slug)
+                today = datetime.now().strftime("%Y-%m-%d")
+                row = next((r for r in calendar if r["date"] == today), None)
+                if row:
+                    data["day"] = row["day"]
+            else:
+                data = None
+        elif intent == "tomorrow":
+            tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            data = get_day_times(city_slug, tomorrow)
+        elif intent == "day" and day is not None:
+            data = get_times_by_ramadan_day(city_slug, day)
+        else:
+            data = None
+        if not data:
+            await update.message.reply_text("⚠️ Ushbu so'rov uchun ma'lumot topilmadi.", reply_markup=ai_exit_keyboard())
+            return
+        await update.message.reply_text(
+            _format_single_day_message(data),
+            parse_mode="Markdown",
+            reply_markup=main_inline_keyboard(include_ai=True),
+        )
+        return
+
+    # Non-AI free text: existing intent parsing
     intent, date_str = parse_ramadan_intent(update.message.text)
     if intent == INTENT_OTHER or not date_str:
-        return  # Ignore or optional: "Savolni tushunmadim"
+        return
     data = get_day_times(user.city_slug, date_str)
     if not data:
         await update.message.reply_text("⚠️ Ushbu kun uchun ma'lumot topilmadi.")
         return
+    kb = main_inline_keyboard(include_ai=bool(config.OPENAI_API_KEY))
     if intent in (INTENT_TODAY_IFTOR, INTENT_TOMORROW_IFTOR):
         await update.message.reply_text(
             f"🌅 Iftorlik: **{data['iftorlik']}**\n\n📿 _{IFTORLIK_DUO}_",
             parse_mode="Markdown",
+            reply_markup=kb,
         )
     elif intent in (INTENT_TODAY_SAHARLIK, INTENT_TOMORROW_SAHARLIK):
         await update.message.reply_text(
             f"🌙 Saharlik: **{data['saharlik']}**\n\n📿 _{SAHARLIK_DUO}_",
             parse_mode="Markdown",
+            reply_markup=kb,
         )
 
 
@@ -597,6 +815,12 @@ async def handle_standalone_city_or_time(update: Update, context: ContextTypes.D
             city_display = city_key.capitalize()
             update_user_city(uid, city_display, slug)
             await update.message.reply_text(f"✅ Shahar: **{city_display}**", parse_mode="Markdown")
+            text = _format_calendar_message(slug)
+            await update.message.reply_text(
+                text,
+                parse_mode="Markdown",
+                reply_markup=main_inline_keyboard(include_ai=bool(config.OPENAI_API_KEY)),
+            )
         else:
             await update.message.reply_text("Shahar aniqlanmadi. Qayta urinib ko'ring yoki /city.")
         return
@@ -643,6 +867,12 @@ def build_application() -> Application:
         fallbacks=[CommandHandler("cancel", cancel)],
     )
     app.add_handler(conv)
+    app.add_handler(
+        CallbackQueryHandler(
+            handle_inline_callback,
+            pattern=r"^day_today$|^day_tomorrow$|^pick_day$|^change_city$|^ai_mode$|^ai_exit$|^day_\d+$|^day_page_\d+$",
+        )
+    )
     app.add_handler(CommandHandler("city", cmd_city))
     app.add_handler(CommandHandler("time", cmd_time))
     app.add_handler(CommandHandler("admin", cmd_admin))

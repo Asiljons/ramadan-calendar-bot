@@ -3,12 +3,17 @@ AI module: OpenAI/ChatGPT for city extraction and free-text intent (Ramadan time
 Used only as fallback for city; intent for questions like "Bugun iftor qachon?".
 Does NOT modify any stored data.
 """
+import json
 import logging
-from typing import Optional
+from datetime import datetime, timedelta
+from typing import Any, Optional
 
 from config import OPENAI_API_KEY, UZBEKISTAN_CITIES
 
 logger = logging.getLogger(__name__)
+
+# Off-topic refusal (Uzbek) — sent when AI mode question is not about Ramadan
+AI_MODE_REFUSAL = "❌ Men faqat Ramazon taqvimi bo'yicha savollarga javob beraman."
 
 # Valid city names (keys from UZBEKISTAN_CITIES) for validation
 VALID_CITY_NAMES = set(k.lower() for k in UZBEKISTAN_CITIES.keys())
@@ -119,3 +124,64 @@ def parse_ramadan_intent(user_text: str) -> tuple[str, Optional[str]]:
     except Exception as e:
         logger.exception("OpenAI intent parse failed: %s", e)
         return INTENT_OTHER, None
+
+
+def parse_ramadan_ai_mode(user_text: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """
+    AI Chat Mode: strict Ramadan-only. Returns JSON with intent/day/city only.
+    Does NOT generate final answer text; caller uses scraper to respond.
+
+    Returns:
+        (result_dict, None) if Ramadan-related: result has intent ("today"|"tomorrow"|"day"),
+        day (1-30 or None), city (slug or None). City is for validation only; do NOT update user city from it.
+        (None, refusal_message) if off-topic; refusal_message is the exact Uzbek refusal to send.
+    """
+    if not OPENAI_API_KEY or not user_text or not user_text.strip():
+        return None, AI_MODE_REFUSAL
+    today = datetime.now().strftime("%Y-%m-%d")
+    system = (
+        "You are a Ramadan assistant for Uzbekistan. "
+        "You may answer ONLY: Ramadan calendar times (saharlik / iftorlik), dates within Ramadan, cities in Uzbekistan. "
+        "If the question is NOT related to Ramadan, fasting, saharlik, iftorlik, or dates, "
+        'respond with exactly this JSON: {"intent": "off_topic"}. '
+        "Otherwise respond with JSON ONLY, no other text. Today's date is " + today + ". "
+        'Valid JSON format: {"intent": "today"|"tomorrow"|"day", "day": number 1-30 or null, "city": "toshkent" or null}. '
+        "Use intent 'today' for today, 'tomorrow' for tomorrow, 'day' for a specific Ramadan day (put day number in 'day'). "
+        "City must be a Uzbekistan city slug from: toshkent, samarqand, andijon, buxoro, fargona, namangan, nukus, qarshi, jizzax, navoiy, guliston, termez, urganch, xiva."
+    )
+    try:
+        import openai
+        client = openai.OpenAI(api_key=OPENAI_API_KEY)
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_text.strip()},
+            ],
+            max_tokens=80,
+        )
+        raw = (response.choices[0].message.content or "").strip()
+        # Strip markdown code block if present
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[-1].rstrip().removesuffix("```").strip()
+        data = json.loads(raw)
+        intent = (data.get("intent") or "").strip().lower()
+        if intent == "off_topic":
+            return None, AI_MODE_REFUSAL
+        if intent not in ("today", "tomorrow", "day"):
+            return None, AI_MODE_REFUSAL
+        day = data.get("day")
+        if day is not None and (not isinstance(day, int) or not 1 <= day <= 30):
+            day = None
+        city = data.get("city")
+        if city and isinstance(city, str):
+            city = city.strip().lower()
+            if city not in VALID_CITY_NAMES and city not in UZBEKISTAN_CITIES.values():
+                city = None
+        return {"intent": intent, "day": day, "city": city}, None
+    except json.JSONDecodeError as e:
+        logger.warning("AI mode JSON parse failed: %s", e)
+        return None, AI_MODE_REFUSAL
+    except Exception as e:
+        logger.exception("OpenAI AI mode failed: %s", e)
+        return None, AI_MODE_REFUSAL
